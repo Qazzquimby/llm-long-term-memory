@@ -1,106 +1,45 @@
-To create a seamless humanlike long term memory for an llm across serial conversation. Not a rag on a pre-existing dataset. It is intended that the system be invisible to the user, and require no tool use or other changed behavior from the Assistant.
+# LLM Long-Term Memory
 
-"Assistant" is the llm talking to the user.
-
-"Archivists" are separate llms doing memory tasks. The Assistant does not see Archivist chats, though changes the Archivists make will affect future Context given to the Assistant.
+Early 2025 I wanted better LLM support for long running activities, and used the text adventure [Anchorhead](https://dwheeler.com/anchorhead/) as a test environment. There were a lot of such systems already, but the ones I looked at were simplistic and disappointing, with problems such as ballooning over time in a way that retrieval would eventually not keep up with. They also gave more work to the LLM, which for the LLMs of the day could cause a noticeable performance hit.
 
 
-# Knowledge Base structure
+I wanted to make a memory system the LLM would never need to be aware of, with memories automatically prioritizing based on contextual similarity and repeated past relevance. A periodic background "archivist" call maintains a knowledge base of facts, entities, and summaries. Before each reply, the most relevant items are ranked and assembled into the assistant's context, if not already present.
 
-ContextItem (base class for anything that can be presented as context)
-- usefulness score. Item is periodically reviewed if it was used when it was supplied. Score increases and decreases cumulatively.
-- qualitative strategic importance
-- time created, time last updated
-- retired_by, ContextItem, for use when merged into another item. If not null, this item should not be used.
+Over time the recorded memories are further curated, updated, and merged. Previous recollections are rated for whether they were actually used by the model when provided, to deprioritize unhelpful context. 
 
-MessageSummary (Subclass of ContextItem. A condensed paraphrasing of a block of memories. Summaries are later merged and condensed futher as they grow old)
-- body
-- related Facts
-- related Entities
 
-Entities (anything you might make into a wiki page. Not contextItems as they behave more like tags. Brought up when relevant to sufficient other context)
-- aliases
-- Brief, a ~2 sentence summary
-- Facts tagged with this Entity
-- MessageSummaries related to this Entity 
+## How it works
 
-Facts (statements in memory)
-- ~1 sentence body
-- list of related Entities
-- Supported Theories
+* **Knowledge base.** Facts (one-sentence statements about the world), entities ("anything that could get a wiki page," with aliases and a short brief), and message summaries that are merged and compressed further as they age. Every item carries a usefulness score.
+* **Context assembly.** Each turn, items are ranked by relevance, usefulness, importance, and recency, then ordered as entity briefs, long-range summaries, the most relevant facts, and the recent message history.
+* **Consolidation.** Every ten or so messages, archivists run in the background, in parallel with the chat. They extract new facts, merge duplicate facts and entities, update facts that went out of date, compress old summaries, and judge whether each item recently shown to the assistant was actually used, which moves its usefulness score up or down.
 
-## Possible later fact subtypes
-Key issue here is temporary facts need to be properly updated or they become misinformation.
-
-Questions (known unknowns, subtype of Fact)
-- possible theories
-
-Theories (speculative facts, subtype of Fact)
-- evidence Facts
-- relevant question
-
-Objectives (terminal or belonging to a terminal objective, subtype of Fact)
-- parent objective?
-- child objective
+The full design, including ideas that weren't built (theories, questions, objectives, regeneration when the assistant drifts off-context), is in [docs/design.md](docs/design.md).
 
 
 
-# Context presentation
-
-Whenever it is the Assistant's turn to answer, the memory system prepends context to the chat history, as described below.
-The Context is only available for that message turn. In future message turns it will be replaced with a new Context. The LLM's visible message history may be shortened because MessageSummaries are provided for efficiency.
-
-Input to fetch context:
-- A recent block of n messages
-- ? The previous context (Context weights towards being similar to recent context so the Assistant's behavior shifts gradually rather than erratically)
-
-For each message, the Assistant llm is given a body of Context including
-- Key Info
-- MessageSummaries covering periods not in the visible chat history
-- All facts, fact subtypes, entity summaries, and low level messages/message summaries are ranked by relevance, usefulness, importance, and salience. These can each be weighted with training to predict likelihood that the Item is later given a positive Usefulness score. Possibly prefer related items for a more cohesive picture. Prefer context included recently. Prefer not including redundant items such as a fact already contained in a visible summary, though it is sometimes appropriate.
-
-Order as
-- Relevant entity briefs
-- Message summaries, starting from most long scale to most recent.
-- Most relevant
-	- Facts
-	- Theories
-	- Questions
-	- Objectives
-- Most recent message history
-
-? Prior to presenting the Context, an Archivist could pick out items it deems irrelevant to remove. Those items are marked as unhelpful for the round. This doesn't save tokens (it spends more tokens on additional processing), but could possible improve Assistant performance with less noise. Could instead be useful earlier on while ranking.
-
-When the Assistant tries to talk about something not well covered in context, they have a high risk of saying something stupid (due to being uninformed) or hallucinating detail.
-As a possible solution:
-- read the Assistant's new message. Fetch content relevant to the new message and quantify the amount of topic drift.
-- If high, have an Archivist determine if the Assistant's message is underinformed or hallucinating given the new context. (Could possibly skip this step and always guess "yes" when the context difference is high)
-- If yes, provide the new context and regenerate the Assistant's message.
-This is time expensive because it cannot be done in parallel. It also requires a second Context Fetching step to be performed for each message. Look for a way to make this sufficiently efficient before implementing.
-
-# Consolidation
-
-Periodically, every 10 messages or so, Consolidate Memories, maintaining the Knowledge Base. There are many potential steps in Consolidation, but most only happen occasionally or when deemed needed.
-Look at the messages the window, and some windows prior to it for context.
-
-Consolidation happens asynchronously, parallel to the main chat, so there's no disruption
-
-Maintenance, many doable in parallel
-- Look at all context Items recently presented to the Assistant. Judge for each if it was relevant and useful. Update the Item's usefulness score up or down.
-- Add new Facts present in the recent window that are not present in the context. Facts should be statements about the world, not event history. Hopefully trivial facts do not clog up the system due to the filtering systems in place.
-	- Do the same for theories, questions, objectives
-- Ask if any facts appear to be duplicates, and merge, or made out of date and updated. Update upstream summaries. 
-- Ask if any entities listed appear to be duplicates, and merge, creating an alias, adjust fact tags
-- If the total length of an entity's fact list is too long, produce an EntityFactSummary
-- If the total length of MessageSummaries is too long, compress newer summaries into older summaries, keeping length limits.
+The memory-agent was evaluated based on what milestones, in game score, and total novel content it could find in Anchorhead despite having chat-context regularly pruned. Without the added memory system the agent would regularly walk in circles, not improving its score.
 
 
-# TODO
 
-- add basic context ranking
-- train weighted context ranking
+## Stack
 
-- Handle rabbitholing. Higher level llm working off of summaries to notice?
-- and or encourage llm giving up. Track importance of objective and how much has been spent on it. Objective tree?
-- Temporary facts need a tracking system to avoid out of date information. Hopefully partly handled by consolidation updating facts.
-- Run on vending benchmark
+Python, Pydantic AI agents (OpenAI-compatible providers, including reasoning models through an architect/formatter pair), SQLAlchemy with SQLite, embeddings for retrieval, and Plotly for the evaluation charts.
+
+
+
+## Issues and future work
+
+This was developed from November 2024 to March 2025. Work was largely finished, but I didn't actually need the tool for anything, and long-running experiments were expensive.
+
+
+Temporal facts, facts which go out of date, like "I'm in the grocery store" were not totally solved. Some can be handled as attributes with overwritten value, but you still risk getting a confused state if something isn't updated. The farther back that memory can be relevant, and can't be cheaply verified externally, the more common and costly this issue is.
+
+
+
+With Anchorhead specifically I found it improved score significantly just by periodically prompting the agent to check if it's actually working towards its goal, to reduce rabbitholing, though that isn't a memory issue.
+
+
+If I update this in future it will likely use a cheap decision model for part of the storing and retrieval work.
+
+

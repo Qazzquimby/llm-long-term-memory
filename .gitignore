@@ -6,4 +6,5 @@
 *_key.txt
 /zep/
 
-*.db
+*.db*~
+fulminate_*.txt
